@@ -127,3 +127,22 @@ pub fn save_uploaded(uploaded: &HashSet<String>) {
         fs::write(uploaded_path(), json).ok();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_build_values_are_empty_without_opt_in() {
+        if std::env::var("HOTS_BAKE_DEFAULTS").as_deref() != Ok("1") {
+            assert!(
+                DEFAULT_SERVER_URL.is_empty(),
+                "DEFAULT_SERVER_URL should be empty unless HOTS_BAKE_DEFAULTS=1"
+            );
+            assert!(
+                DEFAULT_AUTH_TOKEN.is_empty(),
+                "DEFAULT_AUTH_TOKEN should be empty unless HOTS_BAKE_DEFAULTS=1"
+            );
+        }
+    }
+}

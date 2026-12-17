@@ -79,6 +79,7 @@ pub struct ReplayApp {
     settings_server_url: String,
     settings_auth_token: String,
     connectivity_started: bool, // le check tourne-t-il déjà ? (lancé au boot si URL non vide)
+    connectivity_notify: Arc<tokio::sync::Notify>,
 }
 
 impl ReplayApp {
@@ -88,6 +89,7 @@ impl ReplayApp {
         rx: EventReceiver,
         runtime: tokio::runtime::Handle,
         watcher_handles: Vec<WatcherHandle>,
+        connectivity_notify: Arc<tokio::sync::Notify>,
     ) -> Self {
         let (replay_dirs, init_server_url, init_auth_token, conn_started) = {
             let s = state.lock().unwrap();
@@ -133,6 +135,7 @@ impl ReplayApp {
             settings_server_url: init_server_url,
             settings_auth_token: init_auth_token,
             connectivity_started: conn_started,
+            connectivity_notify,
         }
     }
 
@@ -822,11 +825,20 @@ impl ReplayApp {
             let mut s = self.state.lock().unwrap();
             s.server_url = url.clone();
             s.auth_token = if token.is_empty() { None } else { Some(token) };
-            s.server_connected = false; // force un re-check au prochain tour
+            s.server_connected = false; // force un re-check immédiat; ServerConnected lancera le scan
         }
-        if !url.is_empty() && !self.connectivity_started {
-            uploader::start_connectivity_check(self.state.clone(), self.tx.clone(), self.runtime.clone());
-            self.connectivity_started = true;
+        if !url.is_empty() {
+            if !self.connectivity_started {
+                uploader::start_connectivity_check(
+                    self.state.clone(),
+                    self.tx.clone(),
+                    self.runtime.clone(),
+                    self.connectivity_notify.clone(),
+                );
+                self.connectivity_started = true;
+            } else {
+                self.connectivity_notify.notify_one();
+            }
         }
     }
 
@@ -871,7 +883,7 @@ impl ReplayApp {
         }
         self.state.lock().unwrap().watcher_status = WatcherStatus::Stopped;
 
-        // Start new watcher + scan for each dir
+        // Start new watcher for each dir (ServerConnected from apply_server_config initiates scan_and_upload)
         let mut any_started = false;
         let mut watcher_errors = Vec::new();
         for dir in &valid_dirs {
@@ -889,18 +901,6 @@ impl ReplayApp {
                     watcher_errors.push(e);
                 }
             }
-        }
-
-        // Scan all dirs sequentially in one background task
-        {
-            let scan_dirs = valid_dirs.clone();
-            let state = self.state.clone();
-            let tx = self.tx.clone();
-            self.runtime.spawn(async move {
-                for dir in scan_dirs {
-                    uploader::scan_and_upload(&PathBuf::from(dir), &state, &tx).await;
-                }
-            });
         }
 
         if any_started {
@@ -1102,18 +1102,6 @@ impl ReplayApp {
             self.state.lock().unwrap().watcher_status = WatcherStatus::Watching;
         }
 
-        // Scan all dirs sequentially in one background task
-        {
-            let scan_dirs = selected_dirs.clone();
-            let state = self.state.clone();
-            let tx = self.tx.clone();
-            self.runtime.spawn(async move {
-                for dir in scan_dirs {
-                    uploader::scan_and_upload(&PathBuf::from(dir), &state, &tx).await;
-                }
-            });
-        }
-
         self.settings_replay_dirs = selected_dirs;
         self.screen = AppScreen::Main;
     }
@@ -1192,10 +1180,8 @@ impl eframe::App for ReplayApp {
                             .fill(GREEN)
                             .min_size(egui::vec2(0.0, 20.0)),
                         );
-                        if btn.clicked() {
-                            let _ = std::process::Command::new("cmd")
-                                .args(["/C", "start", &url])
-                                .spawn();
+                        if btn.clicked() && crate::updater::is_valid_release_url(&url) {
+                            win_utils::open_url(&url);
                         }
                     }
 

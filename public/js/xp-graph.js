@@ -26,9 +26,11 @@ function drawXpGraph(canvas, data) {
 
   // ── Sizing ──────────────────────────────────────────────────────────
   var container = canvas.parentElement;
+  if (!container) return;
   var dpr       = window.devicePixelRatio || 1;
   var cssW      = container.clientWidth;
   var cssH      = Math.round(cssW / 3);
+  if (cssW <= 0 || cssH <= 0) return;
 
   canvas.style.width  = cssW + 'px';
   canvas.style.height = cssH + 'px';

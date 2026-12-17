@@ -2,7 +2,6 @@
   'use strict';
 
   const serverUrlEl       = document.getElementById('server-url');
-  const authTokenEl       = document.getElementById('auth-token');
   const playerEl          = document.getElementById('player');
   const gameModeEl        = document.getElementById('game-mode');
   const overlayPositionEl = document.getElementById('overlay-position');
@@ -18,7 +17,6 @@
       try {
         const saved = JSON.parse(cfg.content);
         if (saved.serverUrl) serverUrlEl.value = saved.serverUrl;
-        if (saved.authToken) authTokenEl.value = saved.authToken;
         if (saved.player) playerEl.value = saved.player;
         if (saved.gameMode) gameModeEl.value = saved.gameMode;
         if (saved.position) overlayPositionEl.value = saved.position;
@@ -38,7 +36,6 @@
 
     const content = JSON.stringify({
       serverUrl,
-      authToken: authTokenEl.value.trim() || null,
       player: playerEl.value.trim() || null,
       gameMode: gameModeEl.value || null,
       position: overlayPositionEl.value || 'bottom-left',

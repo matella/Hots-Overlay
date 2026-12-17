@@ -70,6 +70,19 @@
     </div>
   </div>
 
+  <dialog id="auth-dialog" class="auth-dialog" aria-labelledby="auth-dialog-title">
+    <h1 id="auth-dialog-title" class="auth-dialog-title">Authentication Required</h1>
+    <p id="auth-dialog-desc" class="auth-dialog-desc">Enter the server auth token to continue.</p>
+    <form method="dialog" class="auth-dialog-form">
+      <label for="auth-token-input" class="auth-dialog-label">Auth Token</label>
+      <input type="password" id="auth-token-input" class="auth-dialog-input" autocomplete="current-password" required autofocus>
+      <div class="auth-dialog-actions">
+        <button type="submit" value="cancel" class="btn btn-secondary" formnovalidate>Cancel</button>
+        <button type="submit" value="confirm" class="btn btn-upload">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="/js/xp-graph.js"></script>
   <script src="/js/match.js"></script>
 </body>

@@ -4,7 +4,6 @@
   const MAX_TILES = 10;
 
   let ebsUrl = null;
-  let authToken = null;
   let player = null;
   let gameMode = null;
   let modeLabels = {};
@@ -98,11 +97,8 @@
     if (player) params.set('player', player);
     if (gameMode) params.set('mode', gameMode);
 
-    const headers = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
     try {
-      const res = await fetch(`${ebsUrl}/api/today?${params}`, { headers });
+      const res = await fetch(`${ebsUrl}/api/today?${params}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
@@ -131,11 +127,8 @@
     if (player) params.set('player', player);
     if (gameMode) params.set('mode', gameMode);
 
-    const headers = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
     try {
-      const res = await fetch(`${ebsUrl}/api/today?${params}`, { headers });
+      const res = await fetch(`${ebsUrl}/api/today?${params}`);
       if (!res.ok) { showOffline(); return; }
       const data = await res.json();
       updateStats(data.stats || { wins: 0, losses: 0, winRate: 0 });
@@ -165,8 +158,12 @@
     ws.addEventListener('message', event => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'new_game') {
-          addPortrait(msg.game);
+        if (msg.type === 'new_game' && msg.game) {
+          const game = msg.game;
+          if (resolvedHandles && !resolvedHandles.includes(game.toonHandle)) return;
+          if (!resolvedHandles && player) return;
+          if (gameMode && gameMode.toLowerCase() !== 'all' && game.gameMode !== gameMode) return;
+          addPortrait(game);
           refreshStats();
         }
       } catch {}
@@ -235,7 +232,6 @@
       try {
         const saved = JSON.parse(cfg.content);
         ebsUrl     = saved.serverUrl  || null;
-        authToken  = saved.authToken  || null;
         player     = saved.player     || null;
         gameMode   = saved.gameMode   || null;
 
@@ -255,8 +251,7 @@
     // Fetch mode labels for display
     if (ebsUrl) {
       try {
-        const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-        const res = await fetch(`${ebsUrl}/api/modes`, { headers });
+        const res = await fetch(`${ebsUrl}/api/modes`);
         if (res.ok) {
           const data = await res.json();
           modeLabels = data.labels || {};

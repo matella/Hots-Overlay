@@ -4,9 +4,22 @@
   const gameList = document.getElementById('game-list');
 
   let ebsUrl = null;
-  let authToken = null;
   let player = null;
   let gameMode = null;
+
+  // ─── URL helpers ─────────────────────────────────────────────────
+
+  function resolveUrl(p) {
+    if (!p || typeof p !== 'string') return null;
+    if (p.startsWith('https://') || p.startsWith('http://')) return p;
+    if (p.startsWith('/')) return ebsUrl ? ebsUrl.replace(/\/+$/, '') + p : p;
+    return null;
+  }
+
+  function isSafeUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    return url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://');
+  }
 
   // ─── Render helpers ──────────────────────────────────────────────
 
@@ -15,9 +28,8 @@
     wrap.className = 'hero-icon' + (isMe ? ' is-me' : '');
 
     const img = document.createElement('img');
-    const heroUrl = hero.heroImage;
-    if (heroUrl && typeof heroUrl === 'string' &&
-        (heroUrl.startsWith('/') || heroUrl.startsWith('https://') || heroUrl.startsWith('http://'))) {
+    const heroUrl = resolveUrl(hero.heroImage);
+    if (heroUrl && isSafeUrl(heroUrl)) {
       img.setAttribute('src', heroUrl);
     }
     img.alt = hero.hero;
@@ -45,8 +57,9 @@
   function renderGame(game) {
     const card = document.createElement('div');
     card.className = 'game-card';
-    if (game.mapImage) {
-      card.style.setProperty('--map-img', `url(${game.mapImage})`);
+    const mapUrl = resolveUrl(game.mapImage);
+    if (mapUrl && isSafeUrl(mapUrl)) {
+      card.style.setProperty('--map-img', `url(${encodeURI(mapUrl)})`);
     }
 
     const badge = document.createElement('div');
@@ -75,11 +88,8 @@
     if (player) params.set('player', player);
     if (gameMode) params.set('mode', gameMode);
 
-    const headers = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
     try {
-      const res = await fetch(`${ebsUrl}/api/recent-full?${params}`, { headers });
+      const res = await fetch(`${ebsUrl}/api/recent-full?${params}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       renderGames(data.games || []);
@@ -136,7 +146,6 @@
       try {
         const saved = JSON.parse(cfg.content);
         ebsUrl = saved.serverUrl || null;
-        authToken = saved.authToken || null;
         player = saved.player || null;
         gameMode = saved.gameMode || null;
       } catch {}

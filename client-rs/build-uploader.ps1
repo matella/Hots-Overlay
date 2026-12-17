@@ -1,4 +1,4 @@
-# build-uploader.ps1 — build clé en main de l'uploader Windows pointé sur ton serveur.
+﻿# build-uploader.ps1 — build clé en main de l'uploader Windows pointé sur ton serveur.
 #
 # Usage (PowerShell, depuis la racine du repo Hots-Overlay) :
 #   .\client-rs\build-uploader.ps1 -Server "http://<server-ip>:5102" -Token "<ton-token>"
@@ -21,19 +21,15 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $ClientDir = Join-Path $RepoRoot "client-rs"
 
-Write-Host "→ écriture du .env racine (SERVER_URL + AUTH_TOKEN, local/gitignoré)..." -ForegroundColor Cyan
-@(
-    "SERVER_URL=$Server"
-    "AUTH_TOKEN=$Token"
-) | Set-Content -Path (Join-Path $RepoRoot ".env") -Encoding ASCII
-
-if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    throw "cargo introuvable. Installe Rust : https://rustup.rs"
-}
-
-Write-Host "→ build release (URL + token figés dans le binaire)..." -ForegroundColor Cyan
+Write-Host "→ build release (URL + token figés dans le binaire via variables d'env de build)..." -ForegroundColor Cyan
+$prevBake = $env:HOTS_BAKE_DEFAULTS
+$prevServer = $env:SERVER_URL
+$prevToken = $env:AUTH_TOKEN
 Push-Location $ClientDir
 try {
+    $env:HOTS_BAKE_DEFAULTS = "1"
+    $env:SERVER_URL = $Server
+    $env:AUTH_TOKEN = $Token
     cargo build --release
     $exe = Join-Path $ClientDir "target\release\hots-replay-client.exe"
     if (-not (Test-Path $exe)) { throw "Build terminé mais exe introuvable : $exe" }
@@ -52,5 +48,8 @@ try {
     }
 }
 finally {
+    $env:HOTS_BAKE_DEFAULTS = $prevBake
+    $env:SERVER_URL = $prevServer
+    $env:AUTH_TOKEN = $prevToken
     Pop-Location
 }

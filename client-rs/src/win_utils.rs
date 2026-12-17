@@ -10,12 +10,25 @@ mod inner {
     type BOOL = i32;
 
     const SW_HIDE: i32 = 0;
+    const SW_SHOWNORMAL: i32 = 1;
     const SW_RESTORE: i32 = 9;
 
     extern "system" {
         fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
         fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
         fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: HWND,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
     }
 
     fn find_hwnd(title: &str) -> Option<HWND> {
@@ -40,12 +53,31 @@ mod inner {
             }
         }
     }
+
+    /// Open a URL in the default browser via ShellExecuteW (avoids cmd.exe shell parsing).
+    pub fn open_url(url: &str) {
+        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let file: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod inner {
     pub fn show_window(_title: &str) {}
     pub fn hide_window(_title: &str) {}
+    pub fn open_url(url: &str) {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
 }
 
 pub use inner::*;

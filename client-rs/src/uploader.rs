@@ -309,6 +309,7 @@ pub fn start_connectivity_check(
     state: SharedState,
     tx: EventSender,
     runtime: tokio::runtime::Handle,
+    notify: Arc<tokio::sync::Notify>,
 ) {
     runtime.spawn(async move {
         let agent = ureq::Agent::new_with_config(
@@ -323,24 +324,102 @@ pub fn start_connectivity_check(
                 (s.server_url.clone(), s.server_connected)
             };
 
-            let check_url = format!("{}/api/health", url.trim_end_matches('/'));
-            let agent_c = agent.clone();
-            let is_connected = tokio::task::spawn_blocking(move || {
-                agent_c.get(&check_url).call().is_ok()
-            }).await.unwrap_or(false);
+            let is_connected = if url.trim().is_empty() {
+                false
+            } else {
+                let check_url = format!("{}/api/health", url.trim_end_matches('/'));
+                let agent_c = agent.clone();
+                tokio::task::spawn_blocking(move || {
+                    agent_c.get(&check_url).call().is_ok()
+                }).await.unwrap_or(false)
+            };
 
-            if is_connected != was_connected {
+            {
                 let mut s = state.lock().unwrap();
-                s.server_connected = is_connected;
-                s.request_repaint();
-                if is_connected {
-                    let _ = tx.send(AppEvent::ServerConnected);
-                } else {
-                    let _ = tx.send(AppEvent::ServerDisconnected);
+                if s.server_url == url && is_connected != was_connected {
+                    s.server_connected = is_connected;
+                    s.request_repaint();
+                    if is_connected {
+                        let _ = tx.send(AppEvent::ServerConnected);
+                    } else {
+                        let _ = tx.send(AppEvent::ServerDisconnected);
+                    }
                 }
             }
 
-            sleep(CONNECTIVITY_INTERVAL).await;
+            tokio::select! {
+                _ = sleep(CONNECTIVITY_INTERVAL) => {}
+                _ = notify.notified() => {}
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{event_channel, AppState};
+    use std::collections::HashSet;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    #[test]
+    fn connectivity_check_wakes_immediately_on_notify() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+                    );
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = Arc::new(Mutex::new(AppState::new(
+            format!("http://{}", addr),
+            None,
+            vec!["C:\\replays".to_string()],
+            HashSet::new(),
+        )));
+        let (tx, mut rx) = event_channel();
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        start_connectivity_check(state.clone(), tx, rt.handle().clone(), notify.clone());
+
+        let ev1 = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), rx.recv()).await
+        });
+        assert!(matches!(ev1, Ok(Some(AppEvent::ServerConnected))));
+        assert!(state.lock().unwrap().server_connected);
+
+        // Simulate apply_server_config resetting server_connected and waking the probe
+        {
+            let mut s = state.lock().unwrap();
+            s.server_connected = false;
+        }
+        notify.notify_one();
+
+        let ev2 = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), rx.recv()).await
+        });
+        assert!(matches!(ev2, Ok(Some(AppEvent::ServerConnected))));
+        assert!(state.lock().unwrap().server_connected);
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }

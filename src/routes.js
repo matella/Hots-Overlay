@@ -89,6 +89,11 @@ function asString(val) {
   return val != null ? String(val) : '';
 }
 
+function parseBoundedLimit(raw, defaultVal, maxVal) {
+  const parsed = parseInt(asString(raw), 10);
+  return Math.min(Math.max(1, Number.isNaN(parsed) ? defaultVal : parsed), maxVal);
+}
+
 async function resolveMode(query) {
   const mode = asString(query.mode);
   if (!mode) return config.gameMode;
@@ -210,8 +215,7 @@ router.get('/sessions', async (req, res) => {
   try {
     const players = await resolvePlayer(req.query);
     const mode = await resolveMode(req.query);
-    const parsed = parseInt(asString(req.query.limit), 10);
-    const limit = Math.min(Number.isNaN(parsed) ? 10 : parsed, 50);
+    const limit = parseBoundedLimit(req.query.limit, 10, 50);
 
     const query = {};
     if (mode !== ALL_MODES) query.gameMode = mode;
@@ -245,8 +249,7 @@ router.get('/recent', async (req, res) => {
   try {
     const players = await resolvePlayer(req.query);
     const mode = await resolveMode(req.query);
-    const parsedLimit = parseInt(asString(req.query.limit), 10);
-    const limit = Math.min(Number.isNaN(parsedLimit) ? 10 : parsedLimit, 10);
+    const limit = parseBoundedLimit(req.query.limit, 10, 10);
 
     const query = {};
     if (mode !== ALL_MODES) query.gameMode = mode;
@@ -273,8 +276,7 @@ router.get('/recent-full', async (req, res) => {
     }
     const toonHandle = players[0];
     const mode = await resolveMode(req.query);
-    const parsedLimit = parseInt(asString(req.query.limit), 10);
-    const limit = Math.min(Number.isNaN(parsedLimit) ? 10 : parsedLimit, 10);
+    const limit = parseBoundedLimit(req.query.limit, 10, 10);
 
     const query = { 'teams.players.toonHandle': toonHandle };
     if (mode !== ALL_MODES) query.gameMode = mode;
@@ -535,6 +537,9 @@ router.get('/matches/:id', async (req, res) => {
     const match = await Match.findById(id).lean().exec();
     if (!match) return res.status(404).json({ error: 'Match not found' });
 
+    const heroNames = match.teams.flatMap(t => (t.players || []).map(p => p.hero)).filter(Boolean);
+    await loadHeroesForMatch(heroNames);
+
     const teams = match.teams.map(team => ({
       teamIndex: team.teamIndex,
       win: team.win,
@@ -545,7 +550,7 @@ router.get('/matches/:id', async (req, res) => {
         hero: p.hero,
         heroShort: p.heroShort,
         heroImage: getHeroImageUrl(p.hero),
-        talents: p.talents || [],
+        talents: (p.talents || []).map(resolveTalent),
       })),
     }));
 
@@ -554,17 +559,14 @@ router.get('/matches/:id', async (req, res) => {
     if (match.replayPath) {
       try {
         const safePath = ensurePathWithin(config.replayDir, match.replayPath);
-        // Double-check: resolved path must start with replayDir
-        const replayDirResolved = path.resolve(config.replayDir) + path.sep;
-        if (path.resolve(safePath).startsWith(replayDirResolved)) {
-          await fs.promises.access(path.resolve(safePath));
-          hasReplay = true;
-        }
+        await fs.promises.access(safePath);
+        hasReplay = true;
       } catch {}
     }
 
     res.json({
       id: match._id,
+      filename: match.filename || null,
       gameDate: match.gameDate,
       map: match.map,
       mapImage: getMapImageUrl(match.map),
@@ -591,16 +593,10 @@ router.get('/matches/:id/replay', checkAuth, async (req, res) => {
       return res.status(404).json({ error: 'Replay file not available on this server' });
     }
     // Validate stored path is within replay directory
-    let safePath;
+    let resolvedSafePath;
     try {
-      safePath = ensurePathWithin(config.replayDir, match.replayPath);
+      resolvedSafePath = ensurePathWithin(config.replayDir, match.replayPath);
     } catch {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-    // Double-check: resolved path must start with replayDir
-    const replayDirPrefix = path.resolve(config.replayDir) + path.sep;
-    const resolvedSafePath = path.resolve(safePath);
-    if (!resolvedSafePath.startsWith(replayDirPrefix)) {
       return res.status(403).json({ error: 'Access denied' });
     }
     try {
@@ -632,11 +628,12 @@ function isValidFilename(filename) {
 // Uses case-insensitive comparison on Windows to handle drive letter casing.
 function ensurePathWithin(dir, filePath) {
   const resolved = path.resolve(filePath);
-  const resolvedDir = path.resolve(dir) + path.sep;
+  const baseDir = path.resolve(dir);
+  const resolvedDir = baseDir.endsWith(path.sep) ? baseDir : baseDir + path.sep;
   const isWin = process.platform === 'win32';
   const normResolved = isWin ? resolved.toLowerCase() : resolved;
   const normDir = isWin ? resolvedDir.toLowerCase() : resolvedDir;
-  const normDirExact = isWin ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+  const normDirExact = isWin ? baseDir.toLowerCase() : baseDir;
   if (!normResolved.startsWith(normDir) && normResolved !== normDirExact) {
     throw new Error('Path traversal attempt blocked');
   }
@@ -646,21 +643,18 @@ function ensurePathWithin(dir, filePath) {
 function cleanupTempFile(filePath, dest) {
   if (filePath !== dest) {
     // filePath is a temp file within replayDir (multer diskStorage or _upload_ prefix)
-    const resolvedCleanup = path.resolve(filePath);
-    const replayDirPrefix = path.resolve(config.replayDir) + path.sep;
-    if (resolvedCleanup.startsWith(replayDirPrefix)) {
-      try { fs.unlinkSync(resolvedCleanup); } catch {}
-    }
+    try {
+      const resolvedCleanup = ensurePathWithin(config.replayDir, filePath);
+      fs.unlinkSync(resolvedCleanup);
+    } catch {}
   }
 }
 
 async function processReplayFile(filename, filePath, res) {
-  const dest = ensurePathWithin(config.replayDir, path.join(config.replayDir, filename));
-
-  // Inline path containment check for CodeQL traceability
-  const replayDirPrefix = path.resolve(config.replayDir) + path.sep;
-  const resolvedDest = path.resolve(dest);
-  if (!resolvedDest.startsWith(replayDirPrefix)) {
+  let resolvedDest;
+  try {
+    resolvedDest = ensurePathWithin(config.replayDir, path.join(config.replayDir, filename));
+  } catch {
     return res.status(403).json({ error: 'Path traversal blocked' });
   }
 
@@ -804,11 +798,10 @@ router.post('/upload', uploadLimiter, checkAuth, upload.single('replay'), async 
   }
   if (!isValidFilename(req.file.originalname)) {
     // Clean up the multer temp file (validated within replayDir)
-    const tempResolved = path.resolve(req.file.path);
-    const replayDirPrefix = path.resolve(config.replayDir) + path.sep;
-    if (tempResolved.startsWith(replayDirPrefix)) {
-      try { fs.unlinkSync(tempResolved); } catch {}
-    }
+    try {
+      const tempResolved = ensurePathWithin(config.replayDir, req.file.path);
+      fs.unlinkSync(tempResolved);
+    } catch {}
     return res.status(400).json({ error: 'Invalid filename.' });
   }
   await processReplayFile(req.file.originalname, req.file.path, res);
@@ -870,3 +863,4 @@ router.post('/upload-raw', uploadLimiter, checkAuth, rawUploadParser, async (req
 
 module.exports = router;
 module.exports.init = init;
+module.exports._internals = { ensurePathWithin, parseBoundedLimit };

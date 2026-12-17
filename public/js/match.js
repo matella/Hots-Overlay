@@ -1,12 +1,57 @@
 (function () {
   'use strict';
 
-  const TALENT_CDN = 'https://raw.githubusercontent.com/heroespatchnotes/heroes-talents/master/images/talents';
   const TIERS = [1, 4, 7, 10, 13, 16, 20];
+  const AUTH_STORAGE_KEY = 'hots_auth_token';
 
   function isSafeUrl(url) {
     if (!url || typeof url !== 'string') return false;
     return url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://');
+  }
+
+  function getStoredToken() {
+    try { return sessionStorage.getItem(AUTH_STORAGE_KEY) || ''; } catch { return ''; }
+  }
+
+  function setStoredToken(token) {
+    try {
+      if (token) sessionStorage.setItem(AUTH_STORAGE_KEY, token);
+      else sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    } catch {}
+  }
+
+  function getAuthHeaders() {
+    const token = getStoredToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }
+
+  function promptForAuthToken(message) {
+    const dialog = document.getElementById('auth-dialog');
+    const descEl = document.getElementById('auth-dialog-desc');
+    const input = document.getElementById('auth-token-input');
+    if (!dialog || !input || typeof dialog.showModal !== 'function') {
+      return Promise.resolve(null);
+    }
+
+    if (descEl && message) descEl.textContent = message;
+    input.value = getStoredToken();
+    dialog.returnValue = '';
+
+    return new Promise((resolve) => {
+      function onClose() {
+        dialog.removeEventListener('close', onClose);
+        const result = dialog.returnValue;
+        dialog.returnValue = '';
+        if (result === 'confirm') {
+          const val = input.value.trim();
+          resolve(val || null);
+        } else {
+          resolve(null);
+        }
+      }
+      dialog.addEventListener('close', onClose);
+      dialog.showModal();
+    });
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────
@@ -24,10 +69,6 @@
       year: 'numeric', month: 'short', day: 'numeric',
       hour: '2-digit', minute: '2-digit',
     });
-  }
-
-  function talentImageUrl(heroShort, talentName) {
-    return `${TALENT_CDN}/${heroShort}/${talentName}.png`;
   }
 
   function lazyImg(src, alt, cls) {
@@ -134,21 +175,23 @@
     const cell = el('div', 'talent-cell');
 
     if (talent) {
-      const imgEl = el('img', 'talent-icon');
-      const talentUrl = talentImageUrl(player.heroShort, talent.name);
-      if (isSafeUrl(talentUrl)) {
-        imgEl.setAttribute('src', talentUrl);
+      const displayName = talent.name || talent.id || '';
+      if (talent.icon && isSafeUrl(talent.icon)) {
+        const imgEl = el('img', 'talent-icon');
+        imgEl.setAttribute('src', talent.icon);
+        imgEl.alt = displayName;
+        imgEl.loading = 'lazy';
+        imgEl.onerror = function () {
+          this.className = 'talent-icon missing';
+          const fallback = el('div', 'talent-text-fallback', displayName);
+          cell.insertBefore(fallback, this.nextSibling);
+        };
+        cell.appendChild(imgEl);
+      } else {
+        cell.appendChild(el('div', 'talent-text-fallback', displayName));
       }
-      imgEl.alt = talent.name;
-      imgEl.loading = 'lazy';
-      imgEl.onerror = function () {
-        this.className = 'talent-icon missing';
-        const fallback = el('div', 'talent-text-fallback', talent.name);
-        cell.insertBefore(fallback, this.nextSibling);
-      };
-      cell.appendChild(imgEl);
 
-      const tooltip = el('div', 'talent-tooltip', talent.name);
+      const tooltip = el('div', 'talent-tooltip', displayName);
       cell.appendChild(tooltip);
     } else {
       cell.appendChild(el('div', 'talent-empty'));
@@ -319,10 +362,12 @@
     const container = document.getElementById('section-replay');
 
     if (match.hasReplay) {
-      const a = el('a', 'btn btn-download', 'Download Replay');
-      a.href = `/api/matches/${encodeURIComponent(match.id)}/replay`;
-      if (match.filename) a.download = match.filename;
-      container.appendChild(a);
+      const btn = el('button', 'btn btn-download', 'Download Replay');
+      btn.type = 'button';
+      const statusEl = el('div', 'replay-upload-status');
+      btn.addEventListener('click', () => downloadReplay(match, btn, statusEl));
+      container.appendChild(btn);
+      container.appendChild(statusEl);
     } else {
       const input = document.createElement('input');
       input.type = 'file';
@@ -330,6 +375,7 @@
       input.style.display = 'none';
 
       const btn = el('button', 'btn btn-upload', 'Upload Replay');
+      btn.type = 'button';
       const statusEl = el('div', 'replay-upload-status');
 
       btn.addEventListener('click', () => input.click());
@@ -344,16 +390,87 @@
     }
   }
 
+  function extractDownloadFilename(res, match) {
+    if (match.filename) return match.filename;
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="([^"]+)"/);
+    return (m && m[1]) || `match-${match.id}.StormReplay`;
+  }
+
+  async function downloadReplay(match, btn, statusEl) {
+    statusEl.textContent = 'Downloading\u2026';
+    statusEl.className = 'replay-upload-status uploading';
+    btn.disabled = true;
+
+    const url = `/api/matches/${encodeURIComponent(match.id)}/replay`;
+    try {
+      let res = await fetch(url, { headers: getAuthHeaders() });
+      if (res.status === 401) {
+        const token = await promptForAuthToken('Enter the server auth token to download this replay.');
+        if (!token) {
+          statusEl.textContent = 'Authorization required.';
+          statusEl.className = 'replay-upload-status error';
+          btn.disabled = false;
+          return;
+        }
+        setStoredToken(token);
+        res = await fetch(url, { headers: getAuthHeaders() });
+      }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = extractDownloadFilename(res, match);
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+
+      statusEl.textContent = '';
+      statusEl.className = 'replay-upload-status';
+    } catch (err) {
+      statusEl.textContent = err.message;
+      statusEl.className = 'replay-upload-status error';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function uploadReplay(file, btn, statusEl) {
     statusEl.textContent = 'Uploading\u2026';
     statusEl.className = 'replay-upload-status uploading';
     btn.disabled = true;
 
-    const formData = new FormData();
-    formData.append('replay', file);
+    const makeFormData = () => {
+      const fd = new FormData();
+      fd.append('replay', file);
+      return fd;
+    };
 
     try {
-      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      let res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: makeFormData(),
+      });
+      if (res.status === 401) {
+        const token = await promptForAuthToken('Enter the server auth token to upload this replay.');
+        if (!token) {
+          throw new Error('Authorization required');
+        }
+        setStoredToken(token);
+        res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: makeFormData(),
+        });
+      }
       const body = await res.json();
       if (!res.ok && body.status !== 'duplicate') {
         throw new Error(body.error || `HTTP ${res.status}`);
@@ -396,11 +513,12 @@
       for (const team of teams) renderTeamColumn(team);
 
       renderTalentBuilds(match);
-      renderXpGraph(match);
-      renderTimeline(match);
 
       document.getElementById('loading-state').hidden = true;
       document.getElementById('match-detail').hidden = false;
+
+      renderXpGraph(match);
+      renderTimeline(match);
     } catch (err) {
       showError('Failed to load match: ' + err.message);
     }
@@ -408,6 +526,7 @@
 
   function showError(text) {
     document.getElementById('loading-state').hidden = true;
+    document.getElementById('match-detail').hidden = true;
     const errEl = document.getElementById('error-state');
     errEl.textContent = text;
     errEl.hidden = false;
@@ -415,6 +534,7 @@
 
   function showErrorWithLink(prefix, href, linkText) {
     document.getElementById('loading-state').hidden = true;
+    document.getElementById('match-detail').hidden = true;
     const errEl = document.getElementById('error-state');
     errEl.textContent = '';
     errEl.appendChild(document.createTextNode(prefix));

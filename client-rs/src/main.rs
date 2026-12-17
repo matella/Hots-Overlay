@@ -43,8 +43,14 @@ fn main() {
     let rt_handle = runtime.handle().clone();
 
     // Start connectivity check
+    let connectivity_notify = Arc::new(tokio::sync::Notify::new());
     if !cfg.server_url.is_empty() {
-        uploader::start_connectivity_check(state.clone(), tx.clone(), rt_handle.clone());
+        uploader::start_connectivity_check(
+            state.clone(),
+            tx.clone(),
+            rt_handle.clone(),
+            connectivity_notify.clone(),
+        );
     }
 
     // Check for updates
@@ -89,16 +95,20 @@ fn main() {
     // `Accounts` (structure HotS) et on re-découvre TOUS les dossiers de replays courants — captant
     // ainsi un nouveau compte joué après le lancement (ex. multi-comptes) ET tout fichier manqué.
     // Dédup local + serveur → idempotent et sûr.
-    if !cfg.replay_dirs.is_empty() {
+    {
         let state_rs = state.clone();
         let tx_rs = tx.clone();
-        let roots = rescan_roots(&cfg.replay_dirs);
         rt_handle.spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(90)).await;
-                if !state_rs.lock().unwrap().server_connected {
+                let (connected, scanning, dirs) = {
+                    let s = state_rs.lock().unwrap();
+                    (s.server_connected, s.scanning, s.replay_dirs.clone())
+                };
+                if !should_run_periodic_rescan(connected, scanning, &dirs) {
                     continue;
                 }
+                let roots = rescan_roots(&dirs);
                 let mut seen: Vec<PathBuf> = Vec::new();
                 for root in &roots {
                     for d in detector::find_replay_dirs_under(root) {
@@ -119,11 +129,30 @@ fn main() {
     }
 
     // Mode headless (Docker, HEADLESS=1) : pas d'UI. Les watchers + le re-scan périodique tournent
-    // déjà ; on draine les events (sinon pas de consommateur) et on bloque pour garder le runtime et
-    // les watchers vivants. Config via env (SERVER_URL / AUTH_TOKEN / REPLAY_DIR).
+    // déjà ; on déclenche le backfill initial dès que ServerConnected arrive et on garde le runtime
+    // vivant. Config via env (SERVER_URL / AUTH_TOKEN / REPLAY_DIR).
     if std::env::var("HEADLESS").is_ok() {
         println!("Headless: watching {} dir(s), uploading to {}", watcher_handles.len(), cfg.server_url);
-        std::thread::spawn(move || { let mut rx = rx; while rx.blocking_recv().is_some() {} });
+        let state_hl = state.clone();
+        let tx_hl = tx.clone();
+        let rt_hl = rt_handle.clone();
+        std::thread::spawn(move || {
+            let mut rx = rx;
+            while let Some(ev) = rx.blocking_recv() {
+                if matches!(ev, state::AppEvent::ServerConnected) {
+                    let dirs = state_hl.lock().unwrap().replay_dirs.clone();
+                    if !dirs.is_empty() {
+                        let s = state_hl.clone();
+                        let t = tx_hl.clone();
+                        rt_hl.spawn(async move {
+                            for dir in dirs {
+                                uploader::scan_and_upload(&PathBuf::from(dir), &s, &t).await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
@@ -156,6 +185,7 @@ fn main() {
                 rx,
                 rt_gui,
                 watcher_handles,
+                connectivity_notify,
             )))
         }),
     )
@@ -186,6 +216,14 @@ fn rescan_roots(dirs: &[String]) -> Vec<PathBuf> {
     roots
 }
 
+fn should_run_periodic_rescan(
+    server_connected: bool,
+    scanning: usize,
+    replay_dirs: &[String],
+) -> bool {
+    server_connected && scanning == 0 && !replay_dirs.is_empty()
+}
+
 fn load_app_icon() -> egui::IconData {
     let icon_bytes = include_bytes!("../assets/icon.png");
     let img = image::load_from_memory(icon_bytes)
@@ -196,5 +234,34 @@ fn load_app_icon() -> egui::IconData {
         rgba: img.into_raw(),
         width: w,
         height: h,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periodic_rescan_guard_checks_connection_scanning_and_dirs() {
+        let dirs = vec!["C:\\Replays".to_string()];
+        assert!(!should_run_periodic_rescan(false, 0, &dirs));
+        assert!(!should_run_periodic_rescan(true, 1, &dirs));
+        assert!(!should_run_periodic_rescan(true, 0, &[]));
+        assert!(should_run_periodic_rescan(true, 0, &dirs));
+    }
+
+    #[test]
+    fn rescan_roots_resolves_accounts_ancestor_and_deduplicates() {
+        let roots = rescan_roots(&[
+            "C:\\Users\\test\\Documents\\Heroes of the Storm\\Accounts\\111\\1-Hero-1-1\\Replays\\Multiplayer".to_string(),
+            "C:\\Users\\test\\Documents\\Heroes of the Storm\\Accounts\\222\\1-Hero-1-2\\Replays\\Multiplayer".to_string(),
+            "D:\\CustomReplays".to_string(),
+        ]);
+        assert_eq!(roots.len(), 2);
+        assert_eq!(
+            roots[0],
+            PathBuf::from("C:\\Users\\test\\Documents\\Heroes of the Storm\\Accounts")
+        );
+        assert_eq!(roots[1], PathBuf::from("D:\\CustomReplays"));
     }
 }
